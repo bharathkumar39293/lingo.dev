@@ -1,3 +1,5 @@
+"use client";
+
 import { createElement } from "react";
 import _ from "lodash";
 import React from "react";

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useMemo } from "react";
+import { Suspense, useMemo, use } from "react";
 import type { ReactNode } from "react";
 import { LingoContext } from "./context";
 import { getLocaleFromCookies } from "./utils";
@@ -144,20 +144,28 @@ export type LingoProviderWrapperProps<D> = {
  * );
  * ```
  */
+// Cache for promises to prevent creating uncached promises in Next.js
+const promiseCache = new Map<string, Promise<any>>();
+
 export function LingoProviderWrapper<D>(props: LingoProviderWrapperProps<D>) {
   const locale = useMemo(() => getLocaleFromCookies(), []);
-  const resource = useMemo(
-    () =>
-      createDictionaryResource({
-        load: () => props.loadDictionary(locale),
-        locale,
-      }),
-    [props.loadDictionary, locale],
-  );
+
+  // Create a stable cache key based on locale
+  const cacheKey = locale ?? "__null__";
+
+  // Get or create a cached promise for this locale using useMemo to ensure stability
+  const promise = useMemo(() => {
+    let cached = promiseCache.get(cacheKey);
+    if (!cached) {
+      cached = props.loadDictionary(locale);
+      promiseCache.set(cacheKey, cached);
+    }
+    return cached;
+  }, [cacheKey, locale, props.loadDictionary]);
 
   return (
     <Suspense fallback={props.fallback}>
-      <DictionaryBoundary resource={resource}>
+      <DictionaryBoundary promise={promise}>
         {props.children}
       </DictionaryBoundary>
     </Suspense>
@@ -165,55 +173,14 @@ export function LingoProviderWrapper<D>(props: LingoProviderWrapperProps<D>) {
 }
 
 function DictionaryBoundary<D>(props: {
-  resource: DictionaryResource<D>;
+  promise: Promise<D>;
   children: ReactNode;
 }) {
-  const dictionary = props.resource.read();
+  // Use React's `use` hook to read the promise (Suspense-compatible)
+  const dictionary = use(props.promise);
   return (
     <LingoProvider dictionary={dictionary}>{props.children}</LingoProvider>
   );
-}
-
-type DictionaryResource<D> = {
-  read(): D;
-};
-
-function createDictionaryResource<D>(options: {
-  load: () => Promise<D>;
-  locale: string | null;
-}): DictionaryResource<D> {
-  let status: "pending" | "success" | "error" = "pending";
-  let value: D;
-  let error: unknown;
-
-  const { locale } = options;
-  console.log(`[Lingo.dev] Loading dictionary file for locale ${locale}...`);
-
-  const suspender = options
-    .load()
-    .then((result) => {
-      value = result;
-      status = "success";
-      return result;
-    })
-    .catch((err) => {
-      console.log("[Lingo.dev] Failed to load dictionary:", err);
-      error = err;
-      status = "error";
-      throw err;
-    });
-
-  return {
-    read(): D {
-      if (status === "pending") {
-        throw suspender;
-      }
-      if (status === "error") {
-        throw error;
-      }
-      return value;
-    },
-  };
 }
 
 export function LingoProviderFallback() {
